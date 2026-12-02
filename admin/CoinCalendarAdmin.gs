@@ -43,6 +43,9 @@ function onOpen() {
     .addItem('Review show updates', 'reviewUpdates')
     .addItem('Approve selected submission', 'approveSubmission')
     .addSeparator()
+    .addItem('Import new shows now', 'importNewShows')
+    .addItem('Approve selected rows', 'approveSelectedRows')
+    .addSeparator()
     .addItem('Archive past shows', 'archivePastShows')
     .addItem("What's expiring (paid)", 'expiringReport')
     .addSeparator()
@@ -51,7 +54,8 @@ function onOpen() {
       .addItem('2. Connect to GitHub (run once)', 'connectGitHub')
       .addItem('3. Create the update form (run once)', 'createUpdateForm')
       .addItem('4. Create the organizer upload form (run once)', 'createUploadForm')
-      .addItem('Turn nightly auto-publish on or off', 'toggleNightly'))
+      .addItem('Turn nightly auto-publish on or off', 'toggleNightly')
+      .addItem('Turn Monday show import on or off', 'toggleWeeklyImport'))
     .addItem('Help', 'showHelp')
     .addToUi();
 }
@@ -1138,4 +1142,119 @@ function autoApproveLists_() {
     }
   });
   return n;
+}
+
+
+/* ===================== weekly new shows (from the Monday research) ===================== */
+/*
+ * Every Monday a research run saves incoming/new-shows.json to GitHub.
+ * This adds those shows to the bottom of the Shows tab as "pending" (yellow).
+ * Nothing goes on the website until you change a row to "approved" and publish.
+ */
+function importNewShows() {
+  var r = importNewShows_(true);
+  ui_().alert(r.message);
+  if (r.firstRow) { var sh = ss_().getSheetByName(SHOWS); sh.activate(); sh.setActiveRange(sh.getRange(r.firstRow, col_(sh, 'show_name'))); }
+}
+/* Called by the Monday trigger. No pop-ups; emails you a summary. */
+function importNewShowsSilently() {
+  try {
+    var r = importNewShows_(false);
+    if (r.added) {
+      MailApp.sendEmail(Session.getEffectiveUser().getEmail(), r.added + ' new coin shows to review',
+        r.message + '\n\nOpen your sheet: ' + ss_().getUrl() + '\n\nIn the Shows tab, the new rows are yellow (pending). Change status to "approved" ' +
+        '(or select rows and use Coin Calendar > Approve selected rows), then Publish site now.\n\n' + r.list.join('\n'));
+    }
+  } catch (e) { console.error(e); }
+}
+function toggleWeeklyImport() {
+  var on = props_().getProperty('weeklyImport') === 'on';
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'importNewShowsSilently') ScriptApp.deleteTrigger(t); });
+  if (!on) {
+    ScriptApp.newTrigger('importNewShowsSilently').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(7).create();
+    props_().setProperty('weeklyImport', 'on');
+    ui_().alert('Monday show import is ON. Every Monday around 7am new shows are added to the Shows tab as pending (yellow), and you get an email.');
+  } else {
+    props_().setProperty('weeklyImport', 'off');
+    ui_().alert('Monday show import is OFF. You can still use "Import new shows now".');
+  }
+}
+function importNewShows_(manual) {
+  var text = getRepoText_('incoming/new-shows.json');
+  if (text === null) {
+    if (!props_().getProperty('token')) throw new Error('Not connected to GitHub yet. Use Coin Calendar > Settings > 2. Connect to GitHub.');
+    return { added: 0, message: 'No new-shows file on GitHub yet.' };
+  }
+  var data = JSON.parse(text), week = String(data.week || '');
+  if (!manual && week && props_().getProperty('lastImportWeek') === week) return { added: 0, message: 'Week ' + week + ' was already imported.' };
+  var shows = ss_().getSheetByName(SHOWS);
+  if (!shows) throw new Error('No "Shows" tab found.');
+  var H = headers_(shows), c = function (n) { return H.indexOf(n); };
+  var have = [];
+  [shows, ss_().getSheetByName(ARCHIVE)].forEach(function (sh) {
+    if (!sh || sh.getLastRow() < 2) return;
+    var SH = headers_(sh), rows = sh.getRange(2, 1, sh.getLastRow() - 1, SH.length).getValues();
+    rows.forEach(function (r) {
+      have.push({ id: String(r[SH.indexOf('show_id')] || '').toUpperCase(), d: asDate_(r[SH.indexOf('start_date')]),
+        state: String(r[SH.indexOf('state')] || '').toUpperCase(), city: String(r[SH.indexOf('city')] || '').toLowerCase().trim(),
+        name: String(r[SH.indexOf('show_name')] || '').toLowerCase() });
+    });
+  });
+  var STOP = 'coin coins show shows club annual the and of monthly numismatic society association currency collectibles expo sunday spring fall winter summer stamp money paper convention city county area valley'.split(' ');
+  var words = function (n) { return (String(n).toLowerCase().match(/[a-z]+/g) || []).filter(function (w) { return w.length > 2 && STOP.indexOf(w) === -1; }); };
+  var dateOf = function (s) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || '')); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+  var isDup = function (x, d) {
+    var w = words(x.show_name);
+    return have.some(function (h) {
+      if (h.id && h.id === x._id) return true;
+      if (!h.d || h.state !== x.state) return false;
+      if (Math.abs(h.d - d) > 2 * 86400000) return false;
+      return h.city === String(x.city).toLowerCase().trim() || words(h.name).some(function (k) { return w.indexOf(k) > -1; });
+    });
+  };
+  var out = [], list = [], skipped = 0, t = today_();
+  (data.shows || []).forEach(function (x) {
+    var d = dateOf(x.start_date);
+    x.state = String(x.state || '').toUpperCase();
+    if (!d || d < t || !x.show_name || !x.city || !x.state) { skipped++; return; }
+    x._id = x.state + '-' + String(x.city).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + x.start_date;
+    if (isDup(x, d)) { skipped++; return; }
+    var row = H.map(function (h) {
+      if (h === 'status') return 'pending';
+      if (h === 'show_id') return x._id;
+      if (h === 'start_date') return d;
+      if (h === 'end_date') return dateOf(x.end_date) || d;
+      if (CHECKBOX_COLUMNS.indexOf(h) > -1) return false;
+      return x.hasOwnProperty(h) ? String(x[h] == null ? '' : x[h]) : '';
+    });
+    if (c('zip') > -1) row[c('zip')] = /^\d{5}$/.test(row[c('zip')]) ? "'" + row[c('zip')] : '';
+    out.push(row);
+    have.push({ id: x._id, d: d, state: x.state, city: String(x.city).toLowerCase().trim(), name: String(x.show_name).toLowerCase() });
+    list.push(x.start_date + '  ' + x.show_name + ' - ' + x.city + ', ' + x.state);
+  });
+  if (week) props_().setProperty('lastImportWeek', week);
+  if (!out.length) return { added: 0, list: [], message: 'No new shows to add from week ' + week + (skipped ? ' (' + skipped + ' were already in your sheet or past).' : '.') };
+  var first = shows.getLastRow() + 1;
+  shows.getRange(first, 1, out.length, H.length).setValues(out);
+  CHECKBOX_COLUMNS.forEach(function (k) { if (c(k) > -1) shows.getRange(first, c(k) + 1, out.length).insertCheckboxes(); });
+  ['start_date', 'end_date'].forEach(function (k) { if (c(k) > -1) shows.getRange(first, c(k) + 1, out.length).setNumberFormat('yyyy-mm-dd'); });
+  try { buildOverview_(); } catch (e) { console.error(e); }
+  return { added: out.length, firstRow: first, list: list,
+    message: 'Added ' + out.length + ' new show(s) from week ' + week + ' as pending, rows ' + first + '-' + (first + out.length - 1) + ' of the Shows tab.' +
+      (skipped ? ' Skipped ' + skipped + ' already in your sheet or past.' : '') + '\n\nCheck each one (the "source" column has the link), set status to approved, then Publish site now.' };
+}
+
+/* Select one or more rows in the Shows tab, then use this to set them all to approved. */
+function approveSelectedRows() {
+  var sh = SpreadsheetApp.getActiveSheet();
+  if (sh.getName() !== SHOWS) { ui_().alert('Go to the Shows tab, select the rows you want, then choose this again.'); return; }
+  var sc = col_(sh, 'status'), n = 0;
+  sh.getActiveRangeList().getRanges().forEach(function (r) {
+    for (var i = r.getRow(); i < r.getRow() + r.getNumRows(); i++) {
+      if (i < 2) continue;
+      var cell = sh.getRange(i, sc);
+      if (String(cell.getValue()).toLowerCase() !== 'approved' && String(sh.getRange(i, col_(sh, 'show_name')).getValue()).trim()) { cell.setValue('approved'); n++; }
+    }
+  });
+  ui_().alert(n + ' show(s) set to approved. Use "Publish site now" to put them on the website.');
 }

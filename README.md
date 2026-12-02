@@ -252,3 +252,17 @@ Every show page has a gold **Update this show** box. Until you make the form, th
 Every dealer in any show's dealer list gets its own page automatically, for example `/dealer/collectibles-and-currency-ca/`. It shows the dealer's next show and table number, then every upcoming show they'll be at. Dealer names on show pages link to these pages, and `/dealers/` is a dealer finder: collectors enter a ZIP code and see the dealers based closest to them, with each dealer's next show, plus a state filter. It stays hidden from Google, and out of the top menu, until there are at least 10 dealers (change the number with `dealersInMenuAt` in config.json).
 
 The same business in the same state is treated as one dealer, even if the name is typed slightly differently ("The", "Inc", "LLC" are ignored). Type a dealer's name the same way each time in the Dealers tab to keep one page per dealer.
+
+
+## New shows every Monday (added December 2026)
+
+A research run looks for new coin shows each week and saves them to `incoming/new-shows.json`. Your sheet adds them to the **Shows** tab as `pending` (yellow), so nothing goes on the site until you approve it.
+
+**Turn it on (once):** paste the updated `admin/CoinCalendarAdmin.gs` into Extensions › Apps Script, save, reload the sheet, then choose **Coin Calendar › Settings › Turn Monday show import on or off**. Every Monday around 7am the new shows appear at the bottom of the Shows tab and you get an email.
+
+**Each Monday:**
+1. Open the sheet. The new rows are yellow at the bottom of the Shows tab. The `source` column links to where each show was found.
+2. Select the rows you want and choose **Coin Calendar › Approve selected rows** (or change the status dropdown one by one). Set any you don't want to `hidden`.
+3. Choose **Publish site now**, or let nightly auto-publish do it.
+
+**Import new shows now** pulls the latest file any time. Running it twice won't add duplicates.
