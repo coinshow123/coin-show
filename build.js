@@ -187,6 +187,20 @@ function formatHours(raw) {
   s = s.replace(/^from /i, 'From ').replace(/\s*,\s*/g, ', ').replace(/(\S)\(/g, '$1 (');
   return ok ? s : v;
 }
+/* Google Sheets turns hours typed as "9-4" into a date (2026-09-04). Get the hours back from the month and day,
+   and tell the admin to format the hours column as Plain text. Anything else that is only a date is dropped. */
+function sheetDateHours(v, where) {
+  v = String(v || '').trim();
+  const m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/) || v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (!m) return v;
+  const [a, b] = m[0].includes('/') ? [+m[1], +m[2]] : [+m[2], +m[3]];
+  if (a >= 1 && a <= 12 && b >= 1 && b <= 12) {
+    warnings.push(`${where}: hours "${v}" looks like Google Sheets turned "${a}-${b}" into a date. Showing ${a}-${b}. Format the hours column as Plain text (Format > Number > Plain text) and retype it.`);
+    return `${a}-${b}`;
+  }
+  warnings.push(`${where}: hours "${v}" is a date, not hours. Left blank.`);
+  return '';
+}
 const splitList = v => String(v || '').split(/[,;]/).map(x => x.trim()).filter(Boolean);
 const yes = v => /^(y|yes|true|x|1)$/i.test(String(v || '').trim());
 
@@ -236,7 +250,7 @@ function cleanShows(rows) {
     const website = /^https?:\/\//i.test(r.website) ? r.website : (r.website ? 'https://' + r.website : '');
     out.push({
       start, end, name: r.show_name, city: r.city, st, venue: r.venue, address: streetOnly({ address: r.address, city: r.city, st }), zip: fixZip(r.zip),
-      tier: tierOf(r.tier), hours: formatHours(r.hours), admission: r.admission, website, organizer: r.organizer,
+      tier: tierOf(r.tier), hours: formatHours(sheetDateHours(r.hours, where)), admission: r.admission, website, organizer: r.organizer,
       notes: r.notes, confirm: yes(r.confirm_dates), featured: yes(r.featured),
       id: (r.show_id || '').trim().toUpperCase(), tables: r.dealer_tables, parking: r.parking,
       specialties: splitList(r.specialties), auction: r.auction, grading: r.grading,
@@ -610,10 +624,15 @@ function listBox(h) {
 let SITEDATA; // filled in main()
 
 /* Titles and descriptions sized for Google: titles up to about 62 characters, descriptions up to 155. */
+// ", most in Florida, California and Michigan": the states with the most shows in a list
+const topStates = list => { const c = {}; list.forEach(x => c[x.st] = (c[x.st] || 0) + 1); const t = Object.keys(c).sort((a, b) => c[b] - c[a]).slice(0, 3).map(x => STATES[x]); return t.length > 1 ? ', most in ' + t.slice(0, -1).join(', ') + ' and ' + t[t.length - 1] : ''; };
 const clip = (t, max) => t.length <= max ? t : t.slice(0, max - 1).replace(/[\s,;:·|–-]+\S*$/, '') + '…';
 function showTitle(s, f) {
-  const rest = ` · ${s.city}, ${s.st} · ${f.date}`;
-  return clip(s.name, Math.max(20, 62 - rest.length)) + rest;
+  // keep the show name whole: drop the state, then the year, then the city before cutting the name
+  const noYear = f.date.replace(/,?\s*\d{4}$/, '');
+  for (const rest of [` · ${s.city}, ${s.st} · ${f.date}`, ` · ${s.city} · ${f.date}`, ` · ${s.city} · ${noYear}`, ` · ${noYear}`])
+    if ((s.name + rest).length <= 62) return s.name + rest;
+  return clip(s.name, 62 - ` · ${noYear}`.length) + ` · ${noYear}`;
 }
 // "Details checked Oct 20, 2026": shown only when the check is recent, so an old date never makes a listing look stale
 function checkedLine(s) {
@@ -621,7 +640,11 @@ function checkedLine(s) {
   const d = D(s.checked);
   return `<p class="show-checked"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>Details checked ${MON[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}</p>`;
 }
-function page({ p, title, desc, active, body, jsonld, noindex, near, image, sitemap }) {
+const ORG_LD = { '@type': 'Organization', '@id': SITE + '/#organization', name: NAME, url: SITE + '/',
+  logo: { '@type': 'ImageObject', url: SITE + '/assets/icon-180.png', width: 180, height: 180 }, email: config.contactEmail || undefined,
+  description: 'A daily-updated calendar of U.S. coin, currency and bullion shows, from national conventions to local club shows.',
+  areaServed: { '@type': 'Country', name: 'United States' } };
+function page({ p, title, desc, active, body, jsonld, noindex, near, image, sitemap, lastmod }) {
   if (title.length > 65 && title.endsWith(' | ' + NAME)) title = title.slice(0, -(' | ' + NAME).length);
   desc = clip(desc, 155);
   image = image || `${SITE}/assets/share.png`;
@@ -655,7 +678,7 @@ ${noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" hr
 <link rel="apple-touch-icon" href="${h('assets/icon-180.png')}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,600;7..72,700&family=Source+Sans+3:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,600;7..72,700&family=Source+Sans+3:wght@400;600;700&display=optional">
 <link rel="stylesheet" href="${h('assets/style.css')}?v=${ASSET_V}">
 ${jsonld ? `<script type="application/ld+json">${JSON.stringify(jsonld).replace(/</g, '\\u003c')}</script>` : ''}
 ${ga}
@@ -701,6 +724,7 @@ ${body(h)}
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, html);
   if (!noindex && sitemap !== false) SITEDATA.pages.push(p);
+  if (lastmod !== undefined) SITEDATA.lastmod[p] = lastmod;
 }
 
 /* ---------- calendar helpers ---------- */
@@ -798,7 +822,7 @@ function buildPages(shows) {
   // Home
   page({ p: '', active: 'home', near: true, title: `${NAME}: Coin Shows Near You, ${years} Calendar`,
     desc: `Find coin shows near you. ${upcoming.length} upcoming U.S. coin, currency and bullion shows in ${Object.keys(counts).length} states, from FUN and ANA to local club shows.`,
-    jsonld: { '@context': 'https://schema.org', '@type': 'WebSite', name: NAME, url: SITE + '/' },
+    jsonld: { '@context': 'https://schema.org', '@graph': [ORG_LD, { '@type': 'WebSite', '@id': SITE + '/#website', name: NAME, url: SITE + '/', publisher: { '@id': SITE + '/#organization' }, inLanguage: 'en-US' }] },
     body: h => `<div class="home-top">${heroSection(h)}
 ${dateStrip()}
 ${nearResults(true)}</div>
@@ -864,7 +888,7 @@ ${monthLinks(h, '')}` });
     const list = byMonth[k], nStates = new Set(list.map(x => x.st)).size, big = list.filter(x => x.tier === 'major' && !x.cancelled);
     const prev = months[i - 1], next = months[i + 1];
     page({ p: 'coin-shows/' + monthSlug(k) + '/', active: 'all', title: `Coin Shows in ${monthName(k)}: ${list.length} Shows | ${NAME}`,
-      desc: `${list.length} coin shows in ${monthName(k)} across ${nStates} state${nStates === 1 ? '' : 's'}${big.length ? ', including ' + big.slice(0, 2).map(x => x.name).join(' and ') : ''}. Dates, cities, venues and hours.`,
+      desc: `${list.length} coin shows in ${monthName(k)} across ${nStates} state${nStates === 1 ? '' : 's'}${big.length ? ', including ' + big.slice(0, 2).map(x => x.name).join(' and ') : topStates(list)}. Dates, cities, venues, hours and directions.`,
       body: h => `<div class="page-head"><p class="crumb"><a href="${h('')}">Home</a> › <a href="${h('coin-shows/')}">All shows</a> › ${monthName(k)}</p><h1>Coin shows in ${monthName(k)}</h1><p class="lede">${list.length} coin, currency and bullion show${list.length === 1 ? '' : 's'} in ${nStates} state${nStates === 1 ? '' : 's'}${big.length ? `, including ${big.map(x => `<a href="${h(x.path)}">${esc(x.name)}</a>`).join(big.length > 2 ? ', ' : ' and ')}` : ''}.</p>
 <p class="month-nav">${prev ? `<a class="btn btn-ghost btn-sm" href="${h('coin-shows/' + monthSlug(prev) + '/')}">‹ ${monthName(prev)}</a>` : ''}${next ? `<a class="btn btn-ghost btn-sm" href="${h('coin-shows/' + monthSlug(next) + '/')}">${monthName(next)} ›</a>` : ''}</p></div>
 ${browse(list, h, { title: 'Coin shows in ' + monthName(k), month: k })}
@@ -873,7 +897,7 @@ ${monthLinks(h, k)}` });
 
   // All states
   page({ p: 'states/', active: 'states', title: `Coin Shows by State | ${NAME}`,
-    desc: 'Browse upcoming coin shows in every U.S. state.',
+    desc: `Upcoming coin, currency and bullion shows in every U.S. state${topStates(upcoming).replace(', most in', ', with the most in')}. Dates, hours, venues and directions.`,
     body: h => `<div class="page-head"><p class="crumb"><a href="${h('')}">Home</a> › All states</p><h1>Coin shows by state</h1><p class="lede">Pick a state to see every upcoming show there, soonest first.</p></div>
 <ul class="state-grid">${Object.keys(STATES).sort((a, b) => STATES[a].localeCompare(STATES[b])).map(c => `<li><a href="${h('state/' + stateSlug(c) + '/')}"><span>${STATES[c]}</span><span class="n">${counts[c] ? counts[c] + ' show' + (counts[c] === 1 ? '' : 's') : 'None yet'}</span></a></li>`).join('')}</ul>
 ${listBox(h)}` });
@@ -908,7 +932,14 @@ ${listBox(h)}` });
     if (s.organizer) ld.organizer = { '@type': 'Organization', name: s.organizer, url: s.website || undefined };
     if (isFree(s)) ld.isAccessibleForFree = true;
     const rich = s.featured || s.tier === 'major';
-    if (rich && s.photos.length) ld.image = s.photos.map(p => /^https?:/i.test(p) ? p : `${SITE}/photos/${p}`);
+    ld.image = rich && s.photos.length ? s.photos.map(p => /^https?:/i.test(p) ? p : `${SITE}/photos/${p}`) : [`${SITE}/covers/${s.slug}.svg`];
+    // admission: free, or one plain dollar price ("$5"); anything more complicated is left out rather than guessed
+    const price = isFree(s) ? '0' : ((String(s.admission || '').trim().match(/^\$\s?(\d+(?:\.\d{2})?)$/) || [])[1]);
+    if (price !== undefined && !off) ld.offers = { '@type': 'Offer', price, priceCurrency: 'USD', availability: 'https://schema.org/InStock', url: s.website || `${SITE}/${s.path}`, validFrom: s.checked || undefined };
+    const crumbs = { '@type': 'BreadcrumbList', itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: SITE + '/' },
+      { '@type': 'ListItem', position: 2, name: n, item: `${SITE}/state/${stateSlug(s.st)}/` },
+      { '@type': 'ListItem', position: 3, name: s.name }] };
     const days = Math.round((D(s.start) - D(todayISO)) / 864e5);
     const when = days <= 0 ? 'Happening now' : days === 1 ? 'Tomorrow' : days < 45 ? `In ${days} days` : `In about ${Math.round(days / 30)} months`;
     const facts = [
@@ -937,7 +968,8 @@ ${listBox(h)}` });
     const fixMail = `mailto:${config.contactEmail}?subject=${encodeURIComponent('Correction: ' + s.name + ' (' + f.date + ')')}&body=${encodeURIComponent('What should we fix?\n\n' + pageUrl)}`;
     page({ p: s.path, active: 'st:' + s.st, sitemap: !off, title: showTitle(s, f),
       desc: `${s.name}: ${f.date} in ${s.city}, ${n}${s.venue ? ' at ' + s.venue : ''}. Hours, admission, parking, dealers, directions and add-to-calendar.`,
-      jsonld: ld,
+      jsonld: { '@context': 'https://schema.org', '@graph': [Object.assign({}, ld, { '@context': undefined }), crumbs] },
+      lastmod: s.checked && s.checked <= todayISO ? s.checked : '',
       image: s.photos.length ? (/^https?:/i.test(s.photos[0]) ? s.photos[0] : `${SITE}/photos/${s.photos[0]}`) : '',
       body: h => `<article class="show${off ? ' is-off' : ''}">
 <p class="crumb"><a href="${h('')}">Home</a> › <a href="${h('state/' + stateSlug(s.st) + '/')}">${n}</a> › ${esc(s.name)}</p>
@@ -955,7 +987,7 @@ ${facts.length ? `<ul class="hero-facts" aria-label="Quick facts">${facts.map(x 
 ${checkedLine(s)}
 ${off ? '' : `<div class="act2">
 <details class="cal-dd"><summary class="btn btn-gold">Add to calendar</summary>
-<div class="cal-menu"><a href="${esc(googleCal(s))}" target="_blank" rel="noopener">Google Calendar</a><a href="event.ics" download="${esc(s.slug)}.ics">Apple Calendar (iPhone, Mac)</a><a href="event.ics" download="${esc(s.slug)}.ics">Outlook</a></div></details>
+<div class="cal-menu"><a href="${esc(googleCal(s))}" target="_blank" rel="noopener">Google Calendar</a><a href="event.ics" download="${esc(s.slug)}.ics" rel="nofollow">Apple Calendar (iPhone, Mac)</a><a href="event.ics" download="${esc(s.slug)}.ics" rel="nofollow">Outlook</a></div></details>
 <a class="btn btn-outline-light" href="${esc(dir)}" target="_blank" rel="noopener">Directions</a>
 </div>`}
 ${s.website ? `<a class="web-link" href="${esc(s.website)}" target="_blank" rel="noopener">Official website ↗</a>` : ''}
@@ -1000,14 +1032,14 @@ ${showsContact(s) ? `<div class="kv kv-contact"><dt>Contact</dt><dd>${s.contactN
 ${s.dealers.length > 15 ? `<div class="dealer-search dealer-search-head" role="search"><label for="dealer-find">Find a dealer</label><input id="dealer-find" type="search" placeholder="Dealer name or table number" autocomplete="off" data-filter-list="dealer-list"></div>` : ''}</div>
 ${s.dealers.length ? `<ul class="dealers" id="dealer-list"${s.dealers.length > 40 ? ' data-paginate="40"' : ''}>${s.dealers.map(d => `<li><span class="dl-name">${d.path ? `<a href="${h(d.path)}">${esc(d.name)}</a>` : esc(d.name)}${d.entry && d.entry.verified ? vTick() : ''}</span>${d.table ? ` <span class="dl-table">#${esc(String(d.table).replace(/^#/, ''))}</span>` : ''}${d.city || d.st ? ` <span class="dl-loc">${esc([d.city, d.st].filter(Boolean).join(', '))}</span>` : ''}</li>`).join('')}</ul>
 <nav class="pager" data-pager-for="dealer-list" aria-label="Dealer list pages" hidden></nav>
-<p class="empty" data-empty-for-filter="dealer-list" hidden>No dealer matches that search.</p>` : `<p class="small app-none">Organizer? <a href="${esc(uploadLink(s, 'list', h))}"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>Upload your dealer list</a> (PDF, Excel or CSV) and we will add it here.</p>`}
-${s.dealerApp ? `<div class="dealer-app"><div><strong>Want a table at this show?</strong><span class="muted"> Download the organizer's dealer application, fill it out and send it to them.</span></div><a class="btn btn-primary" href="${esc(appHref(s, h))}" target="_blank" rel="noopener"${!/^https?:/i.test(s.dealerApp) ? ' download' : ''}>${appLabel(s)}</a></div>` : `<p class="small app-none">The dealer application for this show has not been posted yet. <a href="${esc(uploadLink(s, 'application', h))}"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>Organizer? Upload it here.</a></p>`}
+<p class="empty" data-empty-for-filter="dealer-list" hidden>No dealer matches that search.</p>` : `<p class="small app-none">Organizer? <a href="${esc(uploadLink(s, 'list', h))}" rel="nofollow"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>Upload your dealer list</a> (PDF, Excel or CSV) and we will add it here.</p>`}
+${s.dealerApp ? `<div class="dealer-app"><div><strong>Want a table at this show?</strong><span class="muted"> Download the organizer's dealer application, fill it out and send it to them.</span></div><a class="btn btn-primary" href="${esc(appHref(s, h))}" target="_blank" rel="noopener"${!/^https?:/i.test(s.dealerApp) ? ' download' : ''}>${appLabel(s)}</a></div>` : `<p class="small app-none">The dealer application for this show has not been posted yet. <a href="${esc(uploadLink(s, 'application', h))}" rel="nofollow"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>Organizer? Upload it here.</a></p>`}
 
 </section>
 
 <aside class="promoter-box" aria-labelledby="h-promo-${esc(s.slug)}"><div><span class="sp-k">For the organizer</span><h2 id="h-promo-${esc(s.slug)}">Run this show? Update it free.</h2>
 <p>Fix the date or hours, add your dealer list, upload your dealer application so dealers can download it, and choose whether to show your contact info here.</p></div>
-<div class="promo-btns"><a class="btn btn-gold" href="${esc(updateLink(s, h))}"${UPDATE_FORM && UPDATE_FORM.v === 2 ? '' : ' target="_blank" rel="noopener"'}>Update this show</a><a class="btn btn-ghost" href="${esc(uploadLink(s, 'list', h))}"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>${s.dealers.length ? 'Replace dealer list' : 'Upload dealer list'}</a><a class="btn btn-ghost" href="${esc(uploadLink(s, 'application', h))}"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>${s.dealerApp ? 'Replace dealer application' : 'Upload dealer application'}</a>${s.showId ? `<a class="btn btn-ghost" href="${h('submit/')}?show=${encodeURIComponent(shortId(s))}#badge">Get a badge for your website</a>` : ''}</div></aside>
+<div class="promo-btns"><a class="btn btn-gold" href="${esc(updateLink(s, h))}" rel="nofollow"${UPDATE_FORM && UPDATE_FORM.v === 2 ? '' : ' target="_blank" rel="noopener"'}>Update this show</a><a class="btn btn-ghost" href="${esc(uploadLink(s, 'list', h))}" rel="nofollow"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>${s.dealers.length ? 'Replace dealer list' : 'Upload dealer list'}</a><a class="btn btn-ghost" href="${esc(uploadLink(s, 'application', h))}" rel="nofollow"${SITE_UPLOAD ? '' : ' target="_blank" rel="noopener"'}>${s.dealerApp ? 'Replace dealer application' : 'Upload dealer application'}</a>${s.showId ? `<a class="btn btn-ghost" href="${h('submit/')}?show=${encodeURIComponent(shortId(s))}#badge" rel="nofollow">Get a badge for your website</a>` : ''}</div></aside>
 
 <section class="block share" aria-labelledby="h-share"><div class="share-bar">
 <div><h2 id="h-share">Going? Bring a friend.</h2><p class="muted">Send this show to someone who collects.</p></div>
@@ -1289,7 +1321,7 @@ ${dealers.some(e => e.specs.length) ? `<div class="fchips dealer-spec-chips" rol
 <aside class="callout"><p><strong>Run a coin show?</strong> Open your show's page and tap <strong>Upload dealer list</strong>. A PDF, Excel or CSV file works. It is free.</p></aside>` });
 
   // About
-  page({ p: 'about/', active: 'about', title: `About ${NAME}`,
+  page({ p: 'about/', lastmod: '', active: 'about', title: `About ${NAME}`,
     desc: `${NAME} lists every U.S. coin show we can confirm, run by people who work the bourse floor.`,
     body: h => `<div class="page-head"><p class="crumb"><a href="${h('')}">Home</a> › About</p><h1>About ${esc(NAME)}</h1></div>
 <section class="block prose">
@@ -1411,7 +1443,7 @@ async function main() {
   const fri = addDays(todayISO, dow === 0 ? -2 : dow === 6 ? -1 : 5 - dow), sun = addDays(fri, 2);
   const weekend = upcoming.filter(s => s.start <= sun && s.end >= fri);
   const counts = {}; live.forEach(s => counts[s.st] = (counts[s.st] || 0) + 1);
-  SITEDATA = { counts, upcoming, ended, live, weekend, fri, sun, weekendCount: weekend.length, majorCount: upcoming.filter(s => s.tier === 'major').length, pages: [] };
+  SITEDATA = { lastmod: {}, counts, upcoming, ended, live, weekend, fri, sun, weekendCount: weekend.length, majorCount: upcoming.filter(s => s.tier === 'major').length, pages: [] };
 
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(path.join(OUT, 'assets'), { recursive: true });
@@ -1430,8 +1462,10 @@ async function main() {
   fs.renameSync(path.join(OUT, '404/index.html'), path.join(OUT, '404.html'));
   fs.rmSync(path.join(OUT, '404'), { recursive: true, force: true });
 
-  fs.writeFileSync(path.join(OUT, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${SITEDATA.pages.map(p => `<url><loc>${SITE}/${p}</loc><lastmod>${todayISO}</lastmod></url>`).join('\n')}\n</urlset>\n`);
-  fs.writeFileSync(path.join(OUT, 'robots.txt'), `User-agent: *\nAllow: /\nSitemap: ${SITE}/sitemap.xml\n`);
+  fs.writeFileSync(path.join(OUT, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${SITEDATA.pages.map(p => { const m = p in SITEDATA.lastmod ? SITEDATA.lastmod[p] : todayISO; return `<url><loc>${SITE}/${p}</loc>${m ? `<lastmod>${m}</lastmod>` : ''}</url>`; }).join('\n')}\n</urlset>\n`);
+  // the organizer form's prefilled links (/submit/?show=...) and calendar files have no search value
+  fs.writeFileSync(path.join(OUT, 'robots.txt'), `User-agent: *\nAllow: /\nDisallow: /submit/?\nDisallow: /*.ics$\n\nSitemap: ${SITE}/sitemap.xml\n`);
+  fs.writeFileSync(path.join(OUT, 'llms.txt'), `# ${NAME}\n\n> A daily-updated calendar of ${SITEDATA.live.length} upcoming U.S. coin, currency and bullion shows in ${Object.keys(SITEDATA.counts).length} states, from national conventions (FUN, ANA, Long Beach, Central States) to local club shows. Each show page lists dates, hours, venue, admission, directions and, where published, the dealer list. Dates can change; confirm with the organizer.\n\n## Find shows\n- [All upcoming coin shows](${SITE}/coin-shows/)\n- [Coin shows this weekend](${SITE}/this-weekend/)\n- [Major coin shows](${SITE}/major-coin-shows/)\n- [Coin shows by state](${SITE}/states/)\n- [Coin dealers](${SITE}/dealers/)\n\n## For collectors\n- [Selling a coin collection](${SITE}/sell-your-coins/)\n\n## About\n- [About ${NAME}](${SITE}/about/)\n- [List or update a show](${SITE}/submit/)\n`);
   if (config.customDomain) fs.writeFileSync(path.join(OUT, 'CNAME'), config.customDomain.trim() + '\n');
   fs.writeFileSync(path.join(OUT, '.nojekyll'), '');
 
