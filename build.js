@@ -878,16 +878,72 @@ ${monthLinks(h, k)}` });
 <ul class="state-grid">${Object.keys(STATES).sort((a, b) => STATES[a].localeCompare(STATES[b])).map(c => `<li><a href="${h('state/' + stateSlug(c) + '/')}"><span>${STATES[c]}</span><span class="n">${counts[c] ? counts[c] + ' show' + (counts[c] === 1 ? '' : 's') : 'None yet'}</span></a></li>`).join('')}</ul>
 ${listBox(h)}` });
 
+  // "At a glance" facts for a state page, written from the show data (answer-first, so search and AI tools can quote it)
+  const glanceFor = (c, list, h) => {
+    const n = STATES[c], live = list.filter(s => !s.cancelled), pub = live.filter(s => s.tier !== 'dealer');
+    if (!pub.length) return null;
+    const the = s => /^the\s/i.test(s.name) ? esc(s.name) : 'the ' + esc(s.name);
+    const cityCount = {}; live.forEach(s => { cityCount[s.city] = (cityCount[s.city] || 0) + 1; });
+    const cities = Object.keys(cityCount).sort((a, b) => cityCount[b] - cityCount[a] || a.localeCompare(b));
+    const next = pub[0];
+    const rank = s => ({ major: 3, regional: 2 }[s.tier] || 0) * 1e4 + (parseInt(String(s.tables).replace(/[^\d]/g, ''), 10) || 0);
+    const inYear = pub.filter(s => s.start <= addDays(todayISO, 365));
+    const big = inYear.filter(s => s.tier === 'major' || s.tier === 'regional').sort((a, b) => rank(b) - rank(a) || (a.start < b.start ? -1 : 1))[0];
+    const months = {}; live.forEach(s => { const k = s.start.slice(0, 7); months[k] = (months[k] || 0) + 1; });
+    const busy = Object.keys(months).sort((a, b) => months[b] - months[a] || (a < b ? -1 : 1))[0];
+    const MF = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthName = k => MF[+k.slice(5, 7) - 1] + ' ' + k.slice(0, 4);
+    const days = s => Math.round((D(s.start) - D(todayISO)) / 864e5);
+    const when = s => s.start <= todayISO ? 'happening now' : days(s) === 1 ? 'tomorrow' : days(s) < 45 ? `in ${days(s)} days` : '';
+    const nShows = `${live.length} upcoming coin show${live.length === 1 ? '' : 's'}`;
+    const nCities = cities.length === 1 ? `in ${cities[0]}` : `in ${cities.length} cities`;
+    const upd = `${MF[+todayISO.slice(5, 7) - 1]} ${+todayISO.slice(8, 10)}, ${todayISO.slice(0, 4)}`;
+    const where = s => s.venue ? `${s.venue}, ${s.city}` : s.city;
+    // the answer paragraph
+    const said = [];
+    said.push(live.length === 1
+      ? `There is 1 upcoming coin show in ${n}: ${the(next)} in ${esc(next.city)} on ${esc(fmt(next).long)}.`
+      : `There are ${nShows} in ${n}, ${nCities}. The next one is ${the(next)} in ${esc(next.city)}, ${esc(fmt(next).date)}${when(next) ? ` (${when(next)})` : ''}.`);
+    if (big && big !== next) said.push(`The biggest is ${the(big)}, ${big.tier === 'major' ? 'a national show' : 'a regional show'}, in ${esc(big.city)}, ${esc(fmt(big).date)}.`);
+    else if (big && live.length > 1) said.push(`It is also the biggest show in ${n} this year.`);
+    const topC = cities.filter(x => cityCount[x] >= 2).slice(0, 3);
+    if (topC.length) said.push(`The most shows are in ${topC.map(x => `${esc(x)} (${cityCount[x]})`).join(', ').replace(/, ([^,]*)$/, ' and $1')}${months[busy] >= 4 ? `, and ${monthName(busy)} is the busiest month with ${months[busy]} shows` : ''}.`);
+    const lede = `<p class="lede">${live.length === 1 ? `There is 1 upcoming coin show in ${n}, in ${esc(cities[0])}.` : `There are ${nShows} in ${n}, ${nCities}.`} Soonest first, updated daily.</p>`;
+    const about = `<section class="block about-state" aria-labelledby="ab-h"><h2 id="ab-h">About coin shows in ${n}</h2><p>${said.join(' ')}</p><p>Most shows are run by local coin clubs and run one or two days, usually on weekends. Bring cash, and check the show page for hours, admission and parking before you go.</p></section>`;
+    const link = s => `<a href="${h(s.path)}">${esc(s.name)}</a>`;
+    const rows = [
+      ['Upcoming shows', `${live.length} show${live.length === 1 ? '' : 's'} ${nCities}`],
+      ['Next show', `${link(next)}<span class="gl-sub">${esc(fmt(next).date)} · ${esc(where(next))}${when(next) ? ` · <strong>${when(next)}</strong>` : ''}</span>`],
+      big && big !== next ? ['Biggest show', `${link(big)} <span class="tag tag-${big.tier}">${big.tier === 'major' ? 'National' : 'Regional'}</span><span class="gl-sub">${esc(fmt(big).date)} · ${esc(where(big))}</span>`] : null,
+      topC.length ? ['Most shows in', cities.filter(x => cityCount[x] >= 2).slice(0, 4).map(x => `${esc(x)} <span class="gl-n">${cityCount[x]}</span>`).join('<span class="gl-dot"> · </span>')] : null
+    ].filter(Boolean);
+    const box = `<section class="glance" aria-labelledby="gl-h"><h2 id="gl-h">${n} coin shows at a glance</h2><dl>${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl><p class="gl-upd">Updated ${upd} from organizer and club listings. Always confirm with the organizer before you travel.</p></section>`;
+    const plain = s => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&');
+    const short = s => fmt(s).date.replace(/, \d{4}$/, '');
+    const head = `${live.length} upcoming coin show${live.length === 1 ? '' : 's'} in ${n}${cities.length > 1 ? ` across ${cities.length} cities` : `, in ${cities[0]}`}.`;
+    const nx = ` Next: ${plain(esc(next.name))}, ${short(next)}.`, bg = big && big !== next ? ` Biggest: ${plain(esc(big.name))}, ${short(big)}.` : '';
+    const desc = (head + nx + bg).length <= 155 ? head + nx + bg : (head + bg).length <= 155 && bg ? head + bg : head + nx;
+    const ld = { '@context': 'https://schema.org', '@graph': [
+      { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'Home', item: SITE + '/' }, { '@type': 'ListItem', position: 2, name: 'States', item: SITE + '/states/' }, { '@type': 'ListItem', position: 3, name: n, item: `${SITE}/state/${stateSlug(c)}/` }] },
+      { '@type': 'ItemList', name: `Upcoming coin shows in ${n}`, numberOfItems: live.length, itemListOrder: 'https://schema.org/ItemListOrderAscending',
+        itemListElement: live.slice(0, 50).map((s, i) => ({ '@type': 'ListItem', position: i + 1, url: `${SITE}/${s.path}`, name: s.name })) }] };
+    return { lede, box, about, desc, ld, count: live.length };
+  };
+
   // State pages
   for (const c of Object.keys(STATES)) {
     const list = upcoming.filter(s => s.st === c), n = STATES[c];
     const f = feat.filter(s => s.st === c);
-    page({ p: `state/${stateSlug(c)}/`, active: 'st:' + c, near: true, noindex: !list.length, title: `Coin Shows in ${n} ${years} | ${NAME}`,
-      desc: list.length ? `${list.length} upcoming coin shows in ${n}: dates, cities and venues for ${years}. Find coin and currency shows near you.` : `Upcoming coin shows in ${n}. Know a show? List it free on ${NAME}.`,
-      body: h => `<div class="page-head"><p class="crumb"><a href="${h('')}">Home</a> › <a href="${h('states/')}">States</a> › ${n}</p><h1>Coin shows in ${n}</h1><p class="lede">${list.length ? `${list.length} upcoming coin, currency and bullion show${list.length === 1 ? '' : 's'} in ${n}, soonest first.` : `No upcoming shows are listed in ${n} yet. If your club runs one, list it free.`}</p></div>
+    const gl = glanceFor(c, list, linker(2));
+    page({ p: `state/${stateSlug(c)}/`, active: 'st:' + c, near: true, noindex: !list.length, title: gl ? `Coin Shows in ${n} ${years}: ${gl.count} Upcoming | ${NAME}` : `Coin Shows in ${n} ${years} | ${NAME}`,
+      desc: gl ? gl.desc : list.length ? `${list.length} upcoming coin shows in ${n}: dates, cities and venues for ${years}. Find coin and currency shows near you.` : `Upcoming coin shows in ${n}. Know a show? List it free on ${NAME}.`,
+      jsonld: gl ? gl.ld : undefined,
+      body: h => `<div class="page-head"><p class="crumb"><a href="${h('')}">Home</a> › <a href="${h('states/')}">States</a> › ${n}</p><h1>Coin shows in ${n}</h1>${gl ? gl.lede : `<p class="lede">${list.length ? `${list.length} upcoming coin, currency and bullion show${list.length === 1 ? '' : 's'} in ${n}, soonest first.` : `No upcoming shows are listed in ${n} yet. If your club runs one, list it free.`}</p>`}</div>
+${gl ? gl.box : ''}
 ${featuredStrip(f, h)}
 ${majorSlider(list.filter(x => (x.tier === 'major' || x.tier === 'regional') && !x.cancelled && x.start <= addDays(todayISO, 365)).filter((x, i, a) => a.findIndex(y => seriesKey(y) === seriesKey(x)) === i).slice(0, 6), h, { title: `Biggest shows in ${n}`, sub: `National and state-wide shows worth the drive, next 12 months. Swipe or use the arrows.` })}
 ${listSection(list, h, { title: `Upcoming shows in ${n}`, counts, curState: c, empty: `No upcoming shows in ${n} yet. Enter your ZIP code below; a show just over the state line may be closer than you think.` })}
+${gl ? gl.about : ''}
 ${nearSection()}
 ${sponsorCard(h)}
 ${signupBox()}
